@@ -30,6 +30,10 @@ class StreamManager extends EventEmitter {
     const manager = this;
     return new ReadableStream({
       start(controller) {
+        // Emit an initial keep-alive comment so Next.js flushes response headers
+        // immediately (EventSource ignores SSE comment lines).
+        controller.enqueue(': connected\n\n');
+
         const onLine = (line: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'line', data: line })}\n\n`);
         };
