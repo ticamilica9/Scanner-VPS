@@ -31,6 +31,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
     "@types/better-sqlite3": "^7.6.0",
+    "@types/geoip-lite": "^1.4.4",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
