@@ -16,9 +16,10 @@ Scanner VPS is a local web-based tool for network discovery, port scanning, serv
 2. **Batch Scan** — Scan multiple targets or IP ranges
 3. **Internet Discovery** — Generate random public IPs from known VPS provider ranges, scan in controlled batches
 4. **Credential Audit** — Test weak/default credentials against discovered services (SSH, DBs, Redis, FTP, HTTP)
-5. **Risk Report** — Auto-classify security risks with severity levels
-6. **History & Export** — All scans saved to SQLite, exportable as JSON/CSV
-7. **Live Progress** — SSE streaming of scan output in real-time
+5. **AI API Discovery** — Detect LLM/AI APIs running on discovered hosts (OpenAI, Anthropic, Ollama, vLLM, etc.) — probe endpoints, grab model lists, test for unprotected API keys
+6. **Risk Report** — Auto-classify security risks with severity levels
+7. **History & Export** — All scans saved to SQLite, exportable as JSON/CSV
+8. **Live Progress** — SSE streaming of scan output in real-time
 
 ---
 
@@ -45,12 +46,16 @@ Scanner VPS is a local web-based tool for network discovery, port scanning, serv
 │       │                                           │
 │  ┌────▼────────────────────────────────────────┐ │
 │  │              Core Library (lib/)             │ │
-│  │  scanner/       discovery/    credential/    │ │
-│  │  ├─ nmap.ts     ├─ ip-gen.ts  ├─ ssh.ts     │ │
-│  │  ├─ masscan.ts  ├─ throttler  ├─ dbs.ts     │ │
-│  │  └─ stream.ts   └─ classifier └─ redis.ts   │ │
+│  │  scanner/      discovery/    credential/    │ │
+│  │  ├─ nmap.ts    ├─ ip-gen.ts  ├─ ssh.ts      │ │
+│  │  ├─ masscan.ts ├─ throttler  ├─ dbs.ts      │ │
+│  │  └─ stream.ts  └─ classifier └─ redis.ts    │ │
 │  │                                              │ │
-│  │  risk-analyzer.ts    geoip.ts    export.ts   │ │
+│  │  ai-discovery/   github-scanner/  env-crawler/│ │
+│  │  └─ ai-scanner   ├─ github-search └─ env-crawl│ │
+│  │                  └─ env-scraper               │ │
+│  │                                              │ │
+│  │  risk-analyzer.ts  geoip.ts  export.ts       │ │
 │  └────┬────────────────────────────────────────┘ │
 │       │                                           │
 │  ┌────▼─────────┐    ┌──────────────────────┐    │
@@ -124,6 +129,7 @@ CREATE TABLE discoveries (
   version     TEXT,
   title       TEXT,                    -- HTML title if HTTP
   screenshot  TEXT,                    -- base64 or path
+  ai_api_json TEXT,                    -- AI API discovery results
   risks_json  TEXT,
   cred_status TEXT,                    -- secured, vulnerable, unknown
   created_at  TEXT DEFAULT (datetime('now'))
@@ -290,8 +296,294 @@ function analyzeRisks(ports: DiscoveredPort[], credResults?: CredResult[]): Risk
 | 11211 | Memcached | 🔴 High | No auth by default |
 | 25 | SMTP | 🟡 Medium | Open relay potential |
 | 161 | SNMP | 🟡 Medium | Information disclosure |
+| 11434 | Ollama | 🔴 Critical | No auth — anyone can use models |
+| 11434 | Ollama | 🔴 Critical | API key found in exposed .env |
+| 8000 | vLLM | 🔴 High | Unprotected inference server |
+| 1234 | LM Studio | 🟡 Medium | Local LLM exposed to network |
+| 7860 | A1111 SD | 🟡 Medium | Stable Diffusion API exposed |
+| 3000 | Open WebUI | 🔴 Critical | Chat UI frontend — unauth access |
+| 8188 | ComfyUI | 🟡 Medium | Workflow API exposed |
+| 443/80 | OpenAI Proxy | 🔴 Critical | API key leaked in source or .env |
+| 443/80 | Anthropic Proxy | 🔴 Critical | API key leaked in source or .env |
+| 5000 | KoboldCPP | 🟡 Medium | Local LLM API exposed |
 
-### 4.5 Export (`lib/export.ts`)
+### 4.5 AI API Discovery (`lib/ai-discovery/`)
+
+This module probes discovered HTTP/HTTPS hosts for LLM and AI APIs — both commercial and self-hosted. It detects OpenAI-compatible endpoints, Anthropic, Ollama, vLLM, local LLM servers, and other AI inference services. For unprotected endpoints, it can list available models and check if the API key is exposed.
+
+#### ai-scanner.ts
+```typescript
+function scanForAIAPIs(ip: string, port: number, ssl: boolean): Promise<AIAPIResult[]>
+```
+
+#### What it detects
+
+| Service | Port | Endpoint | Detection Method |
+|---------|------|----------|------------------|
+| **OpenAI API** | 443, 80 | `/v1/models`, `/v1/chat/completions` | Header `Authorization: Bearer` check + response signature |
+| **Anthropic API** | 443, 80 | `/v1/messages` | Header `x-api-key` + response `anthropic` signature |
+| **Ollama** | 11434 | `/api/tags`, `/api/generate` | Default Ollama JSON response |
+| **vLLM** | 8000 | `/v1/models`, `/health` | OpenAI-compatible response + vLLM headers |
+| **LocalAI** | 8080 | `/v1/models` | OpenAI-compatible API on custom port |
+| **LM Studio** | 1234 | `/v1/models` | Local LLM server |
+| **Text Generation WebUI (oobabooga)** | 7860, 5000 | `/v1/models`, `/api/v1/model` | Gradio + OpenAI-compatible |
+| **Jan** | 1337 | `/v1/models` | Local AI desktop app |
+| **KoboldCPP** | 5001 | `/api/v1/model` | Kobold API format |
+| **TabbyAPI** | 5000 | `/v1/models` | ExLlamav2 inference |
+| **Hugging Face TGI** | 80, 443, 8080 | `/info`, `/generate` | TGI response format |
+| **ComfyUI** | 8188 | `/prompt`, `/queue` | Stable Diffusion workflow |
+| **Automatic1111 (SD WebUI)** | 7860 | `/sdapi/v1/sd-models` | Stable Diffusion API |
+| **Open WebUI** | 3000, 8080 | `/api/models` | Chat UI frontend for Ollama |
+| **NVIDIA Triton** | 8000, 8001 | `/v2/models` | Inference server |
+| **LiteLLM** | 4000 | `/v1/models` | Multi-provider proxy |
+
+#### Model enumeration (unprotected endpoints)
+```typescript
+function listModels(ip: string, port: number, apiType: string): Promise<Model[]>
+```
+For endpoints without authentication, grabs the list of available models. Example output:
+```json
+{
+  "api": "Ollama",
+  "endpoint": "http://92.3.45.6:11434/api/tags",
+  "models": ["llama3:8b", "mistral:7b", "nomic-embed-text"],
+  "exposed": true,
+  "risk": "critical"
+}
+```
+
+#### API key leak detection + Credential integration
+
+După ce `ai-scanner.ts` detectează un AI API, modulul de credential check (`lib/credential-check/`) preia automat și:
+
+1. **Testează API key-uri comune** împotriva endpoint-urilor AI descoperite:
+   - OpenAI: `sk-...` pattern-uri comune, key-uri din env vars scurse
+   - Anthropic: `sk-ant-...` key-uri găsite în sursă
+   - Ollama: verifică dacă endpoint-ul acceptă comenzi fără auth
+   - Open WebUI: testează `admin:admin`, `user:user`
+
+2. **Verifică fișiere sensibile** la path-urile descoperite:
+   ```
+   /.env, /.env.local, /.env.production, /.env.backup, /.env.old
+   /config.json, /settings.json, /secrets.yaml, /appsettings.json
+   /api/keys, /api/config, /api/settings
+   /debug/vars, /phpinfo.php, /actuator, /actuator/env
+   /wp-config.php, /configuration.php, /.htpasswd
+   /credentials.json, /service-account.json, /key.pem, /id_rsa
+   ```
+
+3. **Extrage API keys** din răspunsuri și le validează automat:
+   ```typescript
+   function extractAndValidateKeys(response: string, apiType: string): Promise<ValidatedKey[]>
+   ```
+   - Parsează pattern-uri `sk-`, `sk-ant-`, `hf_`, `AIza` din HTML/JSON
+   - Testează fiecare key găsită cu un request minimal către API-ul respectiv
+   - Raportează care sunt valide și nivelul lor de acces
+
+```typescript
+interface ValidatedKey {
+  key: string;           // mascat parțial: sk-...aB3d
+  service: string;        // 'openai', 'anthropic', 'huggingface', etc.
+  valid: boolean;
+  access_level?: string;  // 'full', 'restricted', 'read-only'
+}
+```
+
+### 4.6 GitHub Secret Scanning (`lib/github-scanner/`)
+
+Modulul scanează GitHub pentru chei API, credențiale și fișiere sensibile expuse accidental în repository-uri publice (și private dacă ai token).
+
+#### github-search.ts
+```typescript
+function searchGitHub(options: {
+  query: string,               // căutare custom
+  patterns?: 'all' | 'api-keys' | 'env-files' | 'credentials' | 'private-keys',
+  maxResults?: number,
+  githubToken?: string          // opțional, mărește rate limit
+}): Promise<GitHubFinding[]>
+```
+
+#### Ce detectează
+
+| Categorie | Pattern-uri | Exemple |
+|-----------|-------------|---------|
+| **API Keys** | `sk-`, `sk-ant-`, `hf_`, `AIza`, `key-`, `token` | OpenAI, Anthropic, HuggingFace, Gemini, Replicate |
+| **Cloud Keys** | `AKIA`, `ASIA`, `GOOG`, `AZURE_` | AWS, GCP, Azure credentials |
+| **Stripe** | `sk_live_`, `sk_test_`, `pk_live_` | Stripe API keys |
+| **Database URLs** | `postgres://`, `mysql://`, `mongodb://`, `redis://` | Connection strings cu user:pass |
+| **Private Keys** | `-----BEGIN RSA-----`, `-----BEGIN OPENSSH-----` | SSH, TLS private keys |
+| **Env Files** | `.env`, `.env.local`, `.env.production` | Fișiere întregi de config |
+| **Docker configs** | `docker-compose.yml`, `Dockerfile` cu `ENV` | Configurări cu credențiale |
+| **CI/CD Secrets** | `GITHUB_TOKEN`, `NPM_TOKEN`, `PYPI_TOKEN` | Token-uri CI/CD leak-uite |
+| **Webhooks** | `https://hooks.slack.com`, `discord.com/api/webhooks` | Webhook URL-uri expuse |
+| **JWT Secrets** | `JWT_SECRET=`, `AUTH_SECRET=`, `NEXTAUTH_SECRET=` | Secrete de auth |
+| **SMTP** | `SMTP_HOST=`, `MAIL_PASSWORD=` | Credențiale email |
+
+#### github-env-scraper.ts
+```typescript
+function scrapeEnvFiles(searchResults: GitHubFinding[]): Promise<ExtractedCredentials[]>
+```
+- Descarcă conținutul fișierelor `.env` găsite
+- Parsează fiecare linie: `KEY=value`
+- Identifică tipul de credential (API key, DB URL, token, etc.)
+- Validează key-urile găsite (testează API key-ul dacă e posibil)
+- Mască valorile sensibile în UI (afișează doar primele/ultimele 4 caractere)
+
+```typescript
+interface GitHubFinding {
+  repo: string;              // 'user/repo'
+  file: string;              // '.env'
+  url: string;               // link GitHub
+  line: number;
+  match: string;             // snippet găsit
+  type: string;              // 'openai-key', 'aws-secret', 'database-url', etc.
+  valid: boolean | null;     // null = neverificat
+  risk: 'critical' | 'high' | 'medium' | 'low';
+}
+```
+
+#### Github search queries (built-in)
+
+Modulul include query-uri predefinite de căutare GitHub:
+
+```
+# API Keys generice
+"OPENAI_API_KEY" "sk-"
+"ANTHROPIC_API_KEY" "sk-ant-"
+"HUGGINGFACE_API_KEY" "hf_"
+"GEMINI_API_KEY" "AIza"
+"REPLICATE_API_KEY" "r8_"
+
+# Cloud credentials
+"AWS_ACCESS_KEY_ID" "AKIA"
+"AWS_SECRET_ACCESS_KEY"
+"GOOGLE_APPLICATION_CREDENTIALS"
+"AZURE_CLIENT_SECRET"
+
+# Database connection strings
+"postgres://" "password"
+"mysql://" "password"
+"mongodb+srv://" "password"
+"redis://" "password"
+
+# Stripe
+"sk_live_" "Stripe"
+"stripe_secret"
+
+# Private keys
+"-----BEGIN RSA PRIVATE KEY-----"
+"-----BEGIN OPENSSH PRIVATE KEY-----"
+
+# Environment files
+filename:.env "OPENAI_API_KEY"
+filename:.env.local
+filename:credentials.json
+filename:service-account.json
+
+# Webhooks
+"hooks.slack.com/services/"
+"discord.com/api/webhooks/"
+
+# JWT and auth
+"JWT_SECRET="
+"NEXTAUTH_SECRET="
+"AUTH_SECRET="
+```
+
+### 4.7 Env File Crawler (`lib/env-crawler/`)
+
+Pe lângă verificarea path-urilor simple (din secțiunea 4.5), modulul face crawling inteligent pentru fișiere de configurare expuse pe serverele web descoperite.
+
+#### env-crawler.ts
+```typescript
+function crawlForEnvFiles(ip: string, port: number, ssl: boolean): Promise<EnvFinding[]>
+```
+
+#### Ce face
+
+1. **Path brute-force** — încearcă sute de path-uri comune:
+   ```
+   /.env, /env, /environment
+   /.env.local, /.env.production, /.env.staging
+   /.env.backup, /.env.bak, /.env.old, /.env.save
+   /.env.dev, /.env.test, /.env.prod
+   /backend/.env, /api/.env, /server/.env
+   /config/.env, /app/.env, /www/.env
+   /public/.env, /static/.env, /assets/.env
+   /wp-config.php, /wp-config.bak
+   /config.php, /config.yml, /config.yaml
+   /settings.py, /settings.local.py
+   /application.properties, /application.yml
+   /appsettings.json, /appsettings.Development.json
+   /web.config, /Web.config
+   /.aws/credentials, /.aws/config
+   /.gcloud/credentials.json
+   /.docker/config.json
+   /.npmrc, /.pypirc
+   /.git/config, /.git-credentials
+   ```
+
+2. **Git repository exposure** — verifică dacă `.git/` e accesibil:
+   ```
+   /.git/config     → extrage remote origin URL
+   /.git/HEAD       → confirmă că repo-ul e expus
+   /.git/index      → listă fișiere tracked
+   ```
+   Dacă `.git/` e expus, extrage automat:
+   - `config` → remote URL, credentials
+   - `HEAD` → branch
+   - Posibilitatea de a descărca commit-uri cu `git clone --bare`
+
+3. **Backup file discovery** — caută fișiere de backup:
+   ```
+   *.bak, *.backup, *.old, *.save, *.swp, *~
+   *.tar, *.tar.gz, *.zip, *.7z
+   *.sql, *.dump, *.sql.gz
+   backup/, backups/, dump/, exports/
+   ```
+
+4. **Directory listing** — verifică dacă directorul are listing enabled:
+   ```
+   /, /admin/, /api/, /config/, /backup/
+   /uploads/, /static/, /assets/, /files/
+   /logs/, /debug/, /test/, /dev/
+   ```
+
+5. **Log file crawling** — caută log files care pot conține credențiale:
+   ```
+   /debug.log, /error.log, /app.log, /server.log
+   /logs/debug.log, /logs/error.log
+   /var/log/syslog, /var/log/apache2/error.log
+   /storage/logs/laravel.log
+   /npm-debug.log, /yarn-error.log
+   ```
+
+```typescript
+interface EnvFinding {
+  url: string;               // URL-ul complet unde s-a găsit
+  type: 'env-file' | 'backup' | 'git-exposure' | 'directory-listing' | 'log-file' | 'config-file';
+  content?: string;          // conținutul (trunchiat la primele 2000 caractere)
+  extracted_keys: ValidatedKey[];
+  size?: number;
+  risk: 'critical' | 'high' | 'medium' | 'low';
+}
+```
+
+#### ai-result.ts
+```typescript
+interface AIAPIResult {
+  service: string;             // 'ollama', 'openai', 'vllm', 'automatic1111', etc.
+  type: 'llm' | 'image-gen' | 'proxy' | 'workflow' | 'inference-server';
+  endpoint: string;            // full URL
+  status: 'unprotected' | 'protected' | 'error' | 'unknown';
+  models?: string[];           // available models if unprotected
+  hasAPIs: boolean;            // API responded
+  exposesKeys: boolean;        // found API keys in .env or source
+  risk: 'critical' | 'high' | 'medium' | 'low' | 'info';
+}
+```
+
+### 4.8 Export (`lib/export.ts`)
 
 ```typescript
 function exportJSON(scanIds: string[]): string
@@ -324,21 +616,43 @@ function generateReport(scanId: string): ReportPDF
 ### 5.4 Discover Page (`/discover`)
 - **Controls**: IP count, provider filter, port selection, throttle settings
 - **Live stream**: cards appear as IPs are discovered (with port, service, title)
-- **Auto-classification** tags on each discovered host
+- **Auto-classification** tags on each discovered host (including 🤖 AI/LLM badge)
 - **Screenshot** thumbnails for HTTP services
+- **AI API panel** — dedicated section showing discovered AI endpoints, model lists, exposed keys
 - **Bulk cred-check** button on filtered results
 
-### 5.5 History (`/history`)
+### 5.5 GitHub Scan Page (`/github-scan`)
+- **Search form**: keyword, pattern select, max results, GitHub token (optional)
+- **Results panel**: table of findings grouped by repo, file, risk level
+- **Credential viewer**: expand to see masked + validated key status
+- **Bulk export**: export findings as JSON/CSV
+- **Auto-validation**: fiecare key găsită e testată automat
+
+### 5.6 Env Crawler Page (`/env-crawl`)
+- **Target input**: IP/domain + port
+- **Path brute-force progress**: live stream cu path-uri încercate
+- **Findings panel**: fișiere descoperite grupate pe categorii
+  - 🔴 .env / config files — conținut parsat cu keys evidențiate
+  - 🟡 Backup files — fișiere de backup/arhivă
+  - 🔴 Git exposure — `.git/` accesibil, posibilitate de clonare
+  - 🟡 Directory listing — directoare expuse
+  - 🟡 Log files — log-uri cu potențiale credențiale
+- **Key extraction**: toate API key-urile extrase și validate automat
+
+### 5.7 History (`/history`)
 - Filterable table (by type, status, date range)
 - Search by IP or service
 - Bulk actions: delete, export, re-scan
 
-### 5.6 Settings (`/settings`)
+### 5.8 Settings (`/settings`)
 - Shodan API key
+- GitHub personal access token (mărește rate limit de la 10 la 30 req/min)
 - Default port range
 - Throttle defaults (max req/s, concurrency)
-- Wordlist management
+- Wordlist management + custom wordlists upload
+- AI API probe toggle (enable/disable AI discovery)
 - Theme toggle
+- Disclaimer acknowledgment
 
 ### Shared Components
 
@@ -349,6 +663,10 @@ function generateReport(scanId: string): ReportPDF
 | `ScanProgress` | Live terminal output with auto-scroll, ANSI color parsing |
 | `LiveStream` | SSE-connected component showing real-time discoveries |
 | `CredResultCard` | Shows credential check outcome per service |
+| `AIAPICard` | Shows discovered AI/LLM endpoint with models, status, risk |
+| `GitHubFindingsList` | Table of GitHub leaked credentials/secrets |
+| `EnvFileViewer` | Collapsible viewer for found .env files with key highlighting |
+| `ValidatedKeyBadge` | Shows extracted API key with validation status |
 | `TargetInput` | IP/domain input with validation |
 | `ProviderSelector` | Multi-select for VPS providers |
 | `StatsCard` | Dashboard stat card with icon and gradient |
@@ -368,6 +686,11 @@ function generateReport(scanId: string): ReportPDF
 | POST | `/api/discover` | Start internet discovery |
 | GET | `/api/discover/stream` | SSE for live discoveries |
 | POST | `/api/credential-check` | Run credential check on discovered ports |
+| POST | `/api/ai-discovery` | Probe host for AI/LLM APIs |
+| GET | `/api/ai-discovery/stream/[id]` | SSE stream for AI discovery progress |
+| POST | `/api/github-scan` | Search GitHub for leaked secrets |
+| GET | `/api/github-scan/stream/[id]` | SSE stream for GitHub scan progress |
+| POST | `/api/env-crawl` | Crawl host for exposed env/config files |
 | GET | `/api/history` | List scans (paginated, filtered) |
 | GET | `/api/stats` | Dashboard statistics |
 | GET | `/api/export/json` | Export as JSON |
@@ -390,6 +713,9 @@ function generateReport(scanId: string): ReportPDF
 - `basic-ftp` — FTP testing
 - `geoip-lite` — IP geolocation lookup
 - `sharp` — screenshot thumbnails (optional)
+- `simple-git` — Git operations (clone exposed .git repos)
+- `tar` / `unzipper` — extract backup files găsite pe servere
+- `@octokit/rest` — GitHub API client for secret scanning
 
 ### Constraints
 - Nmap requires admin/sudo for certain scan types (SYN scan, OS detection). The UI will show a note when elevated privileges are needed.
@@ -408,9 +734,11 @@ npm run dev
 ## 8. Self-Review Notes
 
 - [x] No TBD/TODO placeholders
-- [x] Architecture matches features (scan, discover, cred-check, history, export)
+- [x] Architecture matches features (scan, discover, cred-check, ai-discovery, github-scan, env-crawl, history, export)
 - [x] Scope is focused — single Next.js app, no microservices
 - [x] All required dependencies listed
 - [x] API surface defined
 - [x] Database schema complete
-- [x] UI pages and components enumerated
+- [x] UI pages (8) and components (13) enumerated
+- [x] 4 new modules: AI discovery, GitHub scanner, Env crawler, Credential check
+- [x] Disclaimer notes included for legal protection
