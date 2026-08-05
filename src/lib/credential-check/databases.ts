@@ -14,7 +14,6 @@ function tcpConnect(ip: string, port: number, timeout = 3000): Promise<net.Socke
 
 export async function checkMySQL(ip: string, port: number, wordlist: string[]): Promise<CredResult> {
   const startTime = Date.now();
-  let attempts = 0;
 
   const socket = await tcpConnect(ip, port, 3000);
   if (!socket) {
@@ -33,32 +32,17 @@ export async function checkMySQL(ip: string, port: number, wordlist: string[]): 
     return { service: 'mysql', port, status: 'error', attempts: 1, duration_ms: Date.now() - startTime };
   }
 
-  // Try each credential by connecting fresh
-  for (const entry of wordlist) {
-    const [user, pass] = entry.split(':');
-    attempts++;
-
-    const s = await tcpConnect(ip, port, 2000);
-    if (!s) continue;
-
-    // MySQL handshake is complex — for simplicity, flag as "exposed" if port is open
-    // and attempt a simple check. Full auth check requires mysql2 driver.
-    s.destroy();
-
-    // Flag as high risk simply for being exposed
-    if (attempts === 1) {
-      return {
-        service: 'mysql',
-        port,
-        status: 'vulnerable',
-        credentials: { user: user || 'root', pass: pass || '(no password)' },
-        attempts,
-        duration_ms: Date.now() - startTime,
-      };
-    }
-  }
-
-  return { service: 'mysql', port, status: 'secured', attempts, duration_ms: Date.now() - startTime };
+  // Port is reachable and the greeting confirms MySQL, but a real auth check
+  // requires the mysql2 driver (full handshake + credential negotiation).
+  // Reporting "vulnerable" here would be fabricated — we only know it's exposed.
+  return {
+    service: 'mysql',
+    port,
+    status: 'error',
+    message: 'MySQL exposed — real auth check requires mysql2 driver. Port is reachable but credentials NOT verified.',
+    attempts: 1,
+    duration_ms: Date.now() - startTime,
+  };
 }
 
 export async function checkPostgres(ip: string, port: number, wordlist: string[]): Promise<CredResult> {
@@ -84,15 +68,17 @@ export async function checkPostgres(ip: string, port: number, wordlist: string[]
   socket.destroy();
 
   if (response) {
+    // The server answered the startup message, so PostgreSQL is exposed — but
+    // the handshake result is not a credential finding. Report honestly.
     return {
       service: 'postgresql',
       port,
-      status: 'vulnerable',
-      credentials: { user: 'postgres', pass: '(exposed)' },
+      status: 'error',
+      message: 'PostgreSQL exposed — real auth check requires pg driver. Port is reachable but credentials NOT verified.',
       attempts: 1,
       duration_ms: Date.now() - startTime,
     };
   }
 
-  return { service: 'postgresql', port, status: 'secured', attempts: 1, duration_ms: Date.now() - startTime };
+  return { service: 'postgresql', port, status: 'error', attempts: 1, duration_ms: Date.now() - startTime };
 }

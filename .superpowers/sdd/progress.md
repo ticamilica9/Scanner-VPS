@@ -14,4 +14,5 @@ Task 8: complete (88a2d2b..ec68886, plan-code + @types/geoip-lite fix)
 Task 9+10+11: complete (ec68886..32938ad, 4 files, tsc clean)
 Task 12+13: complete (32938ad..d404a1a, 18 routes + export.ts, build passing)
 Task 14: complete (d404a1a..80376ef, layout + 7 shared components)
+Task 15+16+17: complete (80376ef..6535b45, 8 pages + 12 components, build clean, e2e tested)
 

@@ -38,6 +38,10 @@ export function CredResultCard({ result }: { result: CredResult }) {
           </div>
         )}
 
+        {result.message && (
+          <p className="text-xs text-muted-foreground">{result.message}</p>
+        )}
+
         <div className="flex items-center gap-4 text-xs text-muted-foreground">
           <span className="flex items-center gap-1">
             <Repeat className="w-3 h-3" />

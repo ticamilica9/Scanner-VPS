@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { v4 as uuid } from 'uuid';
-import type { Scan } from './types';
+import type { BatchScan, Scan } from './types';
 
 const DB_PATH = path.join(process.cwd(), 'data', 'scanner.db');
 
@@ -103,11 +103,13 @@ export function listScans(opts?: {
   offset?: number;
   status?: string;
   scan_type?: string;
+  batch_id?: string;
 }): Scan[] {
   let sql = 'SELECT * FROM scans WHERE 1=1';
   const params: any[] = [];
   if (opts?.status) { sql += ' AND status = ?'; params.push(opts.status); }
   if (opts?.scan_type) { sql += ' AND scan_type = ?'; params.push(opts.scan_type); }
+  if (opts?.batch_id) { sql += ' AND batch_id = ?'; params.push(opts.batch_id); }
   sql += ' ORDER BY created_at DESC';
   if (opts?.limit) { sql += ' LIMIT ?'; params.push(opts.limit); }
   if (opts?.offset) { sql += ' OFFSET ?'; params.push(opts.offset); }
@@ -153,6 +155,10 @@ export function updateBatchScan(id: string, data: { status?: string; completed?:
   const d = getDb();
   if (data.status) d.prepare('UPDATE batch_scans SET status = ? WHERE id = ?').run(data.status, id);
   if (data.completed !== undefined) d.prepare('UPDATE batch_scans SET completed = ? WHERE id = ?').run(data.completed, id);
+}
+
+export function getBatchScan(id: string): BatchScan | undefined {
+  return getDb().prepare('SELECT * FROM batch_scans WHERE id = ?').get(id) as BatchScan | undefined;
 }
 
 export function getSetting(key: string): string | undefined {

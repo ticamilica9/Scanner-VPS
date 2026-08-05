@@ -10,6 +10,7 @@ export interface CredResult {
   port: number;
   status: 'secured' | 'vulnerable' | 'error' | 'skipped';
   credentials?: { user: string; pass: string };
+  message?: string;
   attempts: number;
   duration_ms: number;
 }

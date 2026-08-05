@@ -4,6 +4,12 @@ import { startNmapScan } from '@/lib/scanner/nmap';
 import { analyzeRisks } from '@/lib/risk-analyzer';
 import { Throttler } from '@/lib/discovery/throttler';
 
+// IP addresses, hostnames, or CIDR blocks — but never nmap flag injection.
+const TARGET_REGEX = /^[a-zA-Z0-9]([a-zA-Z0-9\-\.\/]*[a-zA-Z0-9])?$/;
+
+const MAX_TARGETS = 200;
+const MAX_CONCURRENT = 10;
+
 export async function POST(request: NextRequest) {
   const body = await request.json();
   const { targets, name, portRange, maxConcurrent } = body;
@@ -11,18 +17,35 @@ export async function POST(request: NextRequest) {
   if (!targets || !Array.isArray(targets) || targets.length === 0) {
     return NextResponse.json({ error: 'Targets array is required' }, { status: 400 });
   }
+  if (targets.length > MAX_TARGETS) {
+    return NextResponse.json({ error: `Too many targets (max ${MAX_TARGETS})` }, { status: 400 });
+  }
+
+  const validTargets = targets
+    .filter((t: unknown): t is string => typeof t === 'string')
+    .map((t: string) => t.trim())
+    .filter((t: string) => TARGET_REGEX.test(t) && !t.startsWith('-'));
+  if (validTargets.length === 0) {
+    return NextResponse.json({ error: 'No valid targets (invalid format or nmap flags are rejected)' }, { status: 400 });
+  }
+
+  const concurrency = Math.min(Math.max(Number(maxConcurrent) || 3, 1), MAX_CONCURRENT);
 
   const batchId = createBatchScan({
     name: name || 'Batch Scan',
-    targets,
-    total: targets.length,
+    targets: validTargets,
+    total: validTargets.length,
   });
 
-  const throttler = new Throttler(5, maxConcurrent || 3);
+  const throttler = new Throttler(5, concurrency);
+
+  // Atomic completion counter — targets.indexOf(target) is wrong for
+  // duplicate targets and doesn't reflect actual finish order.
+  let counter = 0;
 
   // Scan all targets with throttling
   Promise.all(
-    targets.map((target: string) =>
+    validTargets.map((target: string) =>
       throttler.add(async () => {
         const scan = createScan({ target, port_range: portRange || '1-1000', scan_type: 'batch', batch_id: batchId });
         try {
@@ -46,12 +69,13 @@ export async function POST(request: NextRequest) {
         } catch (err: any) {
           updateScan(scan.id, { status: 'error', raw_output: err.message, finished_at: new Date().toISOString() });
         }
-        updateBatchScan(batchId, { completed: targets.indexOf(target) + 1 });
+        counter++;
+        updateBatchScan(batchId, { completed: counter });
       })
     )
   ).finally(() => {
     updateBatchScan(batchId, { status: 'done' });
   });
 
-  return NextResponse.json({ batchId, total: targets.length, status: 'running' });
+  return NextResponse.json({ batchId, total: validTargets.length, status: 'running' });
 }

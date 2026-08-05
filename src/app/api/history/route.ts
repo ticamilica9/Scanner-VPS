@@ -7,7 +7,8 @@ export async function GET(request: NextRequest) {
   const offset = searchParams.get('offset') ? Number(searchParams.get('offset')) : undefined;
   const status = searchParams.get('status') || undefined;
   const scanType = searchParams.get('scan_type') || undefined;
+  const batchId = searchParams.get('batch_id') || undefined;
 
-  const scans = listScans({ limit, offset, status, scan_type: scanType });
+  const scans = listScans({ limit, offset, status, scan_type: scanType, batch_id: batchId });
   return NextResponse.json({ scans, total: scans.length });
 }

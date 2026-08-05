@@ -42,9 +42,14 @@ export default function GithubScanPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) {
-      toast.error("Search keyword is required");
-      return;
+    const q = query.trim();
+
+    // Keyword is optional — when empty, the server runs the queries of the
+    // selected built-in pattern (the "all" default runs every pattern).
+    if (!q) {
+      toast.info("Using built-in patterns", {
+        description: PATTERNS.find((p) => p.value === pattern)?.label ?? "All built-in patterns",
+      });
     }
 
     setLoading(true);
@@ -56,8 +61,9 @@ export default function GithubScanPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          query: query.trim(),
-          patterns: pattern,
+          // The server only applies `patterns` when `query` is absent, so send
+          // exactly one of them based on what the user provided.
+          ...(q ? { query: q } : { patterns: pattern }),
           maxResults: Number(maxResults),
           githubToken: token.trim() || undefined,
         }),
@@ -101,6 +107,7 @@ export default function GithubScanPage() {
           <CardDescription>
             Searches public code via the GitHub API (unauthenticated requests are rate-limited
             to 10/min — a token raises the limit to 30/min and unlocks more results).
+            Leave the keyword empty to run the built-in pattern queries.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -108,11 +115,11 @@ export default function GithubScanPage() {
             <div className="grid gap-4 md:grid-cols-3">
               <div className="md:col-span-2">
                 <label className="block text-sm font-medium mb-1.5" htmlFor="gh-keyword">
-                  Keyword / query
+                  Keyword / query <span className="text-muted-foreground font-normal">(optional)</span>
                 </label>
                 <Input
                   id="gh-keyword"
-                  placeholder={"e.g. OPENAI_API_KEY, aws_secret, BEGIN RSA PRIVATE KEY"}
+                  placeholder={"e.g. OPENAI_API_KEY, aws_secret — or leave empty to use the pattern below"}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   className="font-mono"

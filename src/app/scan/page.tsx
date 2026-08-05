@@ -294,7 +294,8 @@ function BatchScan() {
     setWatching(true);
   }, []);
 
-  // The batch API streams per-scan output; we mirror progress by polling history.
+  // The batch API streams per-scan output; we mirror progress by polling the
+  // scans that belong to this batch (not globally across all batches).
   React.useEffect(() => {
     if (!batch || !watching) return;
 
@@ -305,7 +306,7 @@ function BatchScan() {
       if (cancelled) return;
       attempts++;
       try {
-        const res = await fetch(`/api/history?scan_type=batch&limit=200`);
+        const res = await fetch(`/api/history?batch_id=${encodeURIComponent(batch.batchId)}&limit=200`);
         if (res.ok) {
           const data = await res.json();
           const batchScans = (data.scans ?? []) as ScanType[];

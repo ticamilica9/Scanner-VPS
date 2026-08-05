@@ -1,3 +1,6 @@
+// NOTE: This module is currently unused by any page or route — it is kept
+// available for future features (e.g. showing a target's geolocation on scan
+// results). Remove together with the geoip-lite dependency if it stays unused.
 import geoip from 'geoip-lite';
 
 export interface GeoInfo {

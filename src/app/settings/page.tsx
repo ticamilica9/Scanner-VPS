@@ -32,7 +32,6 @@ const PORT_RANGE_OPTIONS = [
 ];
 
 interface SettingsState {
-  shodan_api_key: string;
   github_token: string;
   default_port_range: string;
   throttle_max_per_second: string;
@@ -42,7 +41,6 @@ interface SettingsState {
 }
 
 const EMPTY: SettingsState = {
-  shodan_api_key: "",
   github_token: "",
   default_port_range: "1-1000",
   throttle_max_per_second: "10",
@@ -65,7 +63,6 @@ export default function SettingsPage() {
         if (!res.ok) throw new Error("Failed to load settings");
         const data = await res.json();
         setSettings({
-          shodan_api_key: data.shodan_api_key ?? "",
           github_token: data.github_token ?? "",
           default_port_range: data.default_port_range ?? "1-1000",
           throttle_max_per_second: data.throttle_max_per_second ?? "10",
@@ -84,6 +81,16 @@ export default function SettingsPage() {
   }, []);
 
   const save = async (key: string, value: string | boolean) => {
+    // Values loaded from GET are masked (e.g. "****abcd"). Never write a
+    // masked value back over the real token — the user must type a new one.
+    if (
+      typeof value === "string" &&
+      value.startsWith("****") &&
+      (key === "github_token" || key === "shodan_api_key")
+    ) {
+      toast.info("Token unchanged", { description: "Type a new token to replace the stored one." });
+      return;
+    }
     setSaving({ key, value });
     try {
       const res = await fetch("/api/settings", {
@@ -141,30 +148,6 @@ export default function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium mb-1.5" htmlFor="shodan-key">
-              Shodan API key
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="shodan-key"
-                type="password"
-                placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                value={settings.shodan_api_key}
-                onChange={(e) => setSettings((s) => ({ ...s, shodan_api_key: e.target.value }))}
-                className="font-mono flex-1"
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => save("shodan_api_key", settings.shodan_api_key)}
-                disabled={saving?.key === "shodan_api_key"}
-                className="gap-1.5"
-              >
-                <SavingIndicator active={saving?.key === "shodan_api_key"} /> Save
-              </Button>
-            </div>
-          </div>
           <div>
             <label className="block text-sm font-medium mb-1.5" htmlFor="github-token">
               GitHub token

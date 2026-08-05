@@ -56,6 +56,11 @@ class StreamManager extends EventEmitter {
 
   getStream(scanId: string): ReadableStream {
     const manager = this;
+    let onLine: ((line: string) => void) | undefined;
+    let onProgress: ((data: any) => void) | undefined;
+    let onComplete: ((summary: any) => void) | undefined;
+    let onError: ((error: string) => void) | undefined;
+
     return new ReadableStream({
       start(controller) {
         // Emit an initial keep-alive comment so Next.js flushes response headers
@@ -72,18 +77,18 @@ class StreamManager extends EventEmitter {
           }
         }
 
-        const onLine = (line: string) => {
+        onLine = (line: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'line', data: line })}\n\n`);
         };
-        const onProgress = (data: any) => {
+        onProgress = (data: any) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'progress', data })}\n\n`);
         };
-        const onComplete = (summary: any) => {
+        onComplete = (summary: any) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'complete', data: summary })}\n\n`);
           controller.close();
           manager.clearBuffer(scanId);
         };
-        const onError = (error: string) => {
+        onError = (error: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'error', data: error })}\n\n`);
           controller.close();
           manager.clearBuffer(scanId);
@@ -93,6 +98,15 @@ class StreamManager extends EventEmitter {
         manager.on(`scan:${scanId}:progress`, onProgress);
         manager.on(`scan:${scanId}:complete`, onComplete);
         manager.on(`scan:${scanId}:error`, onError);
+      },
+      cancel() {
+        // Client disconnected — remove this stream's listeners so the manager
+        // doesn't accumulate stale handlers, and drop the buffered events.
+        if (onLine) manager.removeListener(`scan:${scanId}:line`, onLine);
+        if (onProgress) manager.removeListener(`scan:${scanId}:progress`, onProgress);
+        if (onComplete) manager.removeListener(`scan:${scanId}:complete`, onComplete);
+        if (onError) manager.removeListener(`scan:${scanId}:error`, onError);
+        manager.clearBuffer(scanId);
       },
     });
   }

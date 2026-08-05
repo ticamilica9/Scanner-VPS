@@ -17,7 +17,11 @@ export async function GET() {
   for (const key of SETTING_KEYS) {
     const value = getSetting(key);
     if (value !== undefined) {
-      (settings as any)[key] = value;
+      if (key === 'github_token' || key === 'shodan_api_key') {
+        (settings as any)[key] = value ? '****' + value.slice(-4) : '';
+      } else {
+        (settings as any)[key] = value;
+      }
     }
   }
   return NextResponse.json(settings);
