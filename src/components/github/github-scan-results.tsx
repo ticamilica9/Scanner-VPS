@@ -458,6 +458,29 @@ export function GithubScanResults({
                               )}
                               {isValidating ? "Checking…" : "Validate"}
                             </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                const text = `${f.repo}/${f.file}:${f.line}\nType: ${label}\nValue: ${f.maskedValue || f.match}\n${f.url}`;
+                                navigator.clipboard.writeText(text);
+                              }}
+                              title="Copy details"
+                            >
+                              <FileKey className="w-3.5 h-3.5" />
+                              Copy
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => window.open(f.url, '_blank')}
+                              title="View on GitHub"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              View
+                            </Button>
                           </div>
                         </div>
 
