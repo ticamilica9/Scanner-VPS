@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 
-type StreamEvent = { type: 'line' | 'progress' | 'complete' | 'error'; data: unknown };
+type StreamEvent = { type: string; data: unknown };
 
 const MAX_BUFFERED_EVENTS = 5000;
 
@@ -54,12 +54,22 @@ class StreamManager extends EventEmitter {
     this.emit(`scan:${scanId}:progress`, data);
   }
 
+  /**
+   * Emit an arbitrary-typed SSE event (e.g. 'stats' or 'finding') under the
+   * given scanId. Clients receive `{ type, data }` exactly as passed.
+   */
+  emitEvent(scanId: string, type: string, data: unknown) {
+    this.buffer(scanId, { type, data });
+    this.emit(`scan:${scanId}:event`, { type, data });
+  }
+
   getStream(scanId: string): ReadableStream {
     const manager = this;
     let onLine: ((line: string) => void) | undefined;
     let onProgress: ((data: any) => void) | undefined;
     let onComplete: ((summary: any) => void) | undefined;
     let onError: ((error: string) => void) | undefined;
+    let onEvent: ((ev: { type: string; data: unknown }) => void) | undefined;
 
     return new ReadableStream({
       start(controller) {
@@ -83,21 +93,38 @@ class StreamManager extends EventEmitter {
         onProgress = (data: any) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'progress', data })}\n\n`);
         };
+        const detach = () => {
+          if (onLine) manager.removeListener(`scan:${scanId}:line`, onLine);
+          if (onProgress) manager.removeListener(`scan:${scanId}:progress`, onProgress);
+          if (onComplete) manager.removeListener(`scan:${scanId}:complete`, onComplete);
+          if (onError) manager.removeListener(`scan:${scanId}:error`, onError);
+          if (onEvent) manager.removeListener(`scan:${scanId}:event`, onEvent);
+          manager.clearBuffer(scanId);
+        };
+
         onComplete = (summary: any) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'complete', data: summary })}\n\n`);
           controller.close();
-          manager.clearBuffer(scanId);
+          detach();
         };
         onError = (error: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'error', data: error })}\n\n`);
           controller.close();
-          manager.clearBuffer(scanId);
+          detach();
+        };
+        onEvent = (ev: { type: string; data: unknown }) => {
+          try {
+            controller.enqueue(`data: ${JSON.stringify(ev)}\n\n`);
+          } catch {
+            detach(); // Controller already closed — drop this stream's listeners.
+          }
         };
 
         manager.on(`scan:${scanId}:line`, onLine);
         manager.on(`scan:${scanId}:progress`, onProgress);
         manager.on(`scan:${scanId}:complete`, onComplete);
         manager.on(`scan:${scanId}:error`, onError);
+        manager.on(`scan:${scanId}:event`, onEvent);
       },
       cancel() {
         // Client disconnected — remove this stream's listeners so the manager
@@ -106,6 +133,7 @@ class StreamManager extends EventEmitter {
         if (onProgress) manager.removeListener(`scan:${scanId}:progress`, onProgress);
         if (onComplete) manager.removeListener(`scan:${scanId}:complete`, onComplete);
         if (onError) manager.removeListener(`scan:${scanId}:error`, onError);
+        if (onEvent) manager.removeListener(`scan:${scanId}:event`, onEvent);
         manager.clearBuffer(scanId);
       },
     });

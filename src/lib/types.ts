@@ -95,6 +95,18 @@ export interface ValidatedKey {
   access_level?: string;
 }
 
+export type KeyCategory =
+  | 'database_password'
+  | 'api_key'
+  | 'secret_key'
+  | 'token'
+  | 'private_key'
+  | 'credentials'
+  | 'webhook'
+  | 'crypto';
+
+export type KeyStatus = 'active' | 'revoked' | 'unknown';
+
 export interface GitHubFinding {
   repo: string;
   file: string;
@@ -104,6 +116,40 @@ export interface GitHubFinding {
   type: string;
   valid: boolean | null;
   risk: 'critical' | 'high' | 'medium' | 'low';
+  /** Env-style key name (e.g. DB_PASSWORD) when the match line is KEY=VALUE. */
+  keyName?: string;
+  /** Masked secret value (first 6 + last 4 chars). */
+  maskedValue?: string;
+  /** Category used for filtering, e.g. 'api_key' | 'database_password' | 'crypto'. */
+  category?: KeyCategory;
+  /** Vendor, e.g. 'PostgreSQL', 'OpenAI', 'Telegram', 'Bitcoin'. */
+  vendor?: string;
+  /** True when the key was run through AI validation. */
+  ai_validated?: boolean;
+  status?: KeyStatus;
+  /** When the finding was detected (ISO string). */
+  created_at?: string;
+  /** Where the finding came from, e.g. 'github'. */
+  source?: string;
+}
+
+export interface GitHubScanStats {
+  scanId: string;
+  running: boolean;
+  /** Total number of SSE events emitted. */
+  events: number;
+  files_scanned: number;
+  keys_found: number;
+  ai_validated: number;
+  patterns_used: number;
+  repos_scanned: number;
+  /** Breakdown of validation status. */
+  active: number;
+  revoked: number;
+  unknown: number;
+  /** Number of distinct key categories hit. */
+  categories: number;
+  started_at: string | null;
 }
 
 export interface EnvFinding {

@@ -22,9 +22,9 @@ import { StatsCard } from "@/components/shared/stats-card";
 import { TargetInput } from "@/components/shared/target-input";
 import { ScanStatusBadge } from "@/components/shared/scan-status-badge";
 import { toast } from "sonner";
-import { Scan, Globe, ShieldAlert, Activity, Loader2, ArrowRight, ChevronRight } from "lucide-react";
+import { Scan, Globe, ShieldAlert, Activity, Github, Loader2, ArrowRight, ChevronRight } from "lucide-react";
 import { formatDate } from "@/lib/utils";
-import type { Scan as ScanType } from "@/lib/types";
+import type { GitHubScanStats, Scan as ScanType } from "@/lib/types";
 
 const PORT_RANGES = [
   { value: "top-100", label: "Top 100" },
@@ -36,6 +36,7 @@ const PORT_RANGES = [
 export default function HomePage() {
   const router = useRouter();
   const [stats, setStats] = React.useState<{ totalScans: number; totalDiscoveries: number; criticalRisks: number } | null>(null);
+  const [githubStats, setGithubStats] = React.useState<GitHubScanStats | null>(null);
   const [recent, setRecent] = React.useState<ScanType[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [target, setTarget] = React.useState("");
@@ -44,14 +45,19 @@ export default function HomePage() {
 
   const loadData = React.useCallback(async () => {
     try {
-      const [statsRes, historyRes] = await Promise.all([
+      const [statsRes, historyRes, githubRes] = await Promise.all([
         fetch("/api/stats"),
         fetch("/api/history?limit=10"),
+        fetch("/api/github-scan/stats"),
       ]);
       if (statsRes.ok) setStats(await statsRes.json());
       if (historyRes.ok) {
         const data = await historyRes.json();
         setRecent(data.scans ?? []);
+      }
+      if (githubRes.ok) {
+        const data = await githubRes.json();
+        setGithubStats(data.stats ?? null);
       }
     } catch {
       toast.error("Failed to load dashboard data");
@@ -98,7 +104,7 @@ export default function HomePage() {
       </div>
 
       {/* Stats */}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatsCard
           icon={<Activity className="w-5 h-5" />}
           label="Total Scans"
@@ -116,6 +122,16 @@ export default function HomePage() {
           label="Critical Risks"
           value={loading ? "—" : (stats?.criticalRisks ?? 0)}
           trend="Require attention"
+        />
+        <StatsCard
+          icon={<Github className="w-5 h-5" />}
+          label="GitHub Keys Found"
+          value={loading ? "—" : (githubStats?.keys_found ?? 0)}
+          trend={
+            githubStats && githubStats.keys_found > 0
+              ? `${githubStats.active} active · ${githubStats.repos_scanned} repos${githubStats.running ? " · live" : ""}`
+              : "Run a GitHub live scan"
+          }
         />
       </div>
 

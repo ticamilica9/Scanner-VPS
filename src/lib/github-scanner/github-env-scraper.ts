@@ -1,5 +1,67 @@
-import type { GitHubFinding, ValidatedKey } from '../types';
+import type { GitHubFinding, KeyStatus, ValidatedKey } from '../types';
 import { extractAndValidateKeys } from '../ai-discovery/ai-scanner';
+
+/**
+ * Lightweight live validation of an exposed key against the vendor API.
+ * The key value is never returned — only the verdict.
+ *
+ * - OpenAI: GET /v1/models with the key as Bearer auth.
+ * - Telegram: GET getMe with the token.
+ * - Everything else: cannot be validated without using the key → 'unknown'.
+ */
+export async function validateKeyType(
+  key: string,
+  service: string,
+): Promise<{ valid: boolean; status: KeyStatus }> {
+  const normalized = (service || '').toLowerCase();
+
+  if (normalized.includes('telegram') || /^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(key)) {
+    return validateTelegramToken(key);
+  }
+
+  if (
+    normalized.includes('openai') ||
+    ((key.startsWith('sk-') || key.startsWith('sk-proj-')) && !key.startsWith('sk-ant-'))
+  ) {
+    return validateOpenAIKey(key);
+  }
+
+  // No safe way to check other vendors without actually using the key.
+  return { valid: false, status: 'unknown' };
+}
+
+async function validateTelegramToken(token: string): Promise<{ valid: boolean; status: KeyStatus }> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
+      signal: AbortSignal.timeout(6000),
+    });
+    if (res.status === 200) {
+      const body = await res.json().catch(() => null);
+      if (body?.ok === true) return { valid: true, status: 'active' };
+      return { valid: false, status: 'revoked' };
+    }
+    if (res.status === 401 || res.status === 404) {
+      return { valid: false, status: 'revoked' };
+    }
+    return { valid: false, status: 'unknown' };
+  } catch {
+    return { valid: false, status: 'unknown' };
+  }
+}
+
+async function validateOpenAIKey(key: string): Promise<{ valid: boolean; status: KeyStatus }> {
+  try {
+    const res = await fetch('https://api.openai.com/v1/models', {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (res.status === 200) return { valid: true, status: 'active' };
+    if (res.status === 401) return { valid: false, status: 'revoked' };
+    return { valid: false, status: 'unknown' };
+  } catch {
+    return { valid: false, status: 'unknown' };
+  }
+}
 
 export async function scrapeEnvFiles(findings: GitHubFinding[]): Promise<ValidatedKey[]> {
   const allKeys: ValidatedKey[] = [];
