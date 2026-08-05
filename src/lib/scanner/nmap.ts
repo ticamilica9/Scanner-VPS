@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import { streamManager } from './stream-manager';
+import { tcpFallbackScan } from './tcp-fallback';
 import type { NmapResult, DiscoveredPort } from '../types';
 
 export interface NmapOptions {
@@ -45,9 +46,20 @@ export function startNmapScan(target: string, options: NmapOptions): Promise<Nma
       resolve(result);
     });
 
-    nmap.on('error', (err: Error) => {
-      streamManager.emitError(options.scanId, err.message);
-      reject(err);
+    nmap.on('error', async (err: Error) => {
+      // If nmap is not installed, fall back to built-in TCP scanner
+      if ((err as any).code === 'ENOENT') {
+        try {
+          const result = await tcpFallbackScan(target, options.portRange || 'top-100', options.scanId);
+          resolve(result);
+        } catch (fallbackErr) {
+          streamManager.emitError(options.scanId, String(fallbackErr));
+          reject(fallbackErr);
+        }
+      } else {
+        streamManager.emitError(options.scanId, err.message);
+        reject(err);
+      }
     });
   });
 }
