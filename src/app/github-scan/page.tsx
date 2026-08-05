@@ -19,7 +19,7 @@ import {
 import { GithubScanResults } from "@/components/github/github-scan-results";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import type { GitHubFinding, GitHubScanStats } from "@/lib/types";
+import type { GitHubFinding, GitHubScanStats, ValidationResult } from "@/lib/types";
 import {
   Activity,
   FileSearch,
@@ -83,6 +83,10 @@ export default function GithubScanPage() {
   const [running, setRunning] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // On-demand validation state: latest verdict per finding id + ids in flight.
+  const [validated, setValidated] = React.useState<Record<string, ValidationResult>>({});
+  const [validating, setValidating] = React.useState<string[]>([]);
+  const [validationProgress, setValidationProgress] = React.useState<{ done: number; total: number } | null>(null);
   const esRef = React.useRef<EventSource | null>(null);
 
   const attachStream = React.useCallback((scanId: string) => {
@@ -177,6 +181,9 @@ export default function GithubScanPage() {
       const data = await res.json();
       setFindings([]);
       setStats(EMPTY_STATS);
+      setValidated({});
+      setValidating([]);
+      setValidationProgress(null);
       setRunning(true);
       attachStream(data.scanId);
       toast.success("Live scan started", {
@@ -206,6 +213,9 @@ export default function GithubScanPage() {
 
   const deleteAll = async () => {
     setFindings([]);
+    setValidated({});
+    setValidating([]);
+    setValidationProgress(null);
     try {
       await fetch("/api/github-scan", {
         method: "POST",
@@ -216,6 +226,64 @@ export default function GithubScanPage() {
       // Local clear is enough.
     }
   };
+
+  /**
+   * Validate a single key on demand. The client only sends the finding id —
+   * the full key is resolved server-side from the secret store and never
+   * leaves the server.
+   */
+  const validateFinding = React.useCallback(async (finding: GitHubFinding) => {
+    if (!finding.id) {
+      toast.info("Cannot validate", {
+        description: "This finding has no key stored server-side — re-run the scan.",
+      });
+      return;
+    }
+    setValidating((prev) => (prev.includes(finding.id!) ? prev : [...prev, finding.id!]));
+    try {
+      const res = await fetch("/api/github-scan/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keyType: finding.type, value: finding.id }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<ValidationResult>;
+      if (!res.ok || !data.status) {
+        throw new Error(data.message || `Validation failed (${res.status})`);
+      }
+      setValidated((prev) => ({ ...prev, [finding.id!]: data as ValidationResult }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setValidated((prev) => ({
+        ...prev,
+        [finding.id!]: { status: "unvalidatable", message },
+      }));
+      toast.error("Validation failed", { description: message });
+    } finally {
+      setValidating((prev) => prev.filter((id) => id !== finding.id));
+    }
+  }, []);
+
+  /** Validate every key that has not been checked yet, sequentially. */
+  const validateAll = React.useCallback(async () => {
+    const targets = findings.filter((f) => f.id && !(f.id in validated));
+    if (targets.length === 0) {
+      toast.info("Nothing to validate", { description: "All keys have already been checked." });
+      return;
+    }
+    setValidationProgress({ done: 0, total: targets.length });
+    for (let i = 0; i < targets.length; i++) {
+      await validateFinding(targets[i]);
+      setValidationProgress({ done: i + 1, total: targets.length });
+      if (i < targets.length - 1) {
+        // Throttle between checks so vendor APIs aren't hammered.
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    setValidationProgress(null);
+    toast.success(`Validated ${targets.length} keys`, {
+      description: "Each card now shows its verdict.",
+    });
+  }, [findings, validated, validateFinding]);
 
   const runOnce = async () => {
     const q = query.trim();
@@ -243,6 +311,9 @@ export default function GithubScanPage() {
       }
       const data = await res.json();
       setFindings(data.findings ?? []);
+      setValidated({});
+      setValidating([]);
+      setValidationProgress(null);
       if (!data.findings?.length) {
         toast.info("No results", {
           description: "Try a different keyword or pattern, or use a GitHub token.",
@@ -464,7 +535,14 @@ export default function GithubScanPage() {
         </div>
       )}
 
-      <GithubScanResults findings={findings} />
+      <GithubScanResults
+        findings={findings}
+        validatingIds={validating}
+        validationResults={validated}
+        validationProgress={validationProgress}
+        onValidate={validateFinding}
+        onValidateAll={validateAll}
+      />
 
       {!loading && findings.length === 0 && (
         <div className="rounded-lg border border-dashed py-10 text-center">

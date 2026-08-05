@@ -16,4 +16,6 @@ Task 12+13: complete (32938ad..d404a1a, 18 routes + export.ts, build passing)
 Task 14: complete (d404a1a..80376ef, layout + 7 shared components)
 Task 15+16+17: complete (80376ef..6535b45, 8 pages + 12 components, build clean, e2e tested)
 Review fixes: complete (6535b45..7c329ff, 22 files, credential accuracy + security + batch bugs + cleanup)
+TCP fallback: complete (7c329ff..7e20b38, built-in scanner works without nmap)
+EnvScanner upgrade: complete (7e20b38..1b85c1c, 17 patterns, live scan, AI validation, rich UI)
 

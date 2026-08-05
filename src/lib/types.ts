@@ -105,9 +105,22 @@ export type KeyCategory =
   | 'webhook'
   | 'crypto';
 
-export type KeyStatus = 'active' | 'revoked' | 'unknown';
+export type KeyStatus = 'active' | 'revoked' | 'unknown' | 'invalid';
+
+/**
+ * Result of a live key validation against the vendor API. The full key is
+ * never part of this payload — only the verdict and a human-readable message.
+ */
+export interface ValidationResult {
+  status: 'active' | 'revoked' | 'invalid' | 'unvalidatable';
+  message: string;
+}
 
 export interface GitHubFinding {
+  /** Server-side finding handle used for on-demand key validation. The full
+   *  key is looked up from the server store by this id — never sent to the
+   *  client. */
+  id?: string;
   repo: string;
   file: string;
   url: string;

@@ -1,6 +1,7 @@
 import { Octokit } from '@octokit/rest';
 import type { GitHubFinding, GitHubScanStats, KeyCategory, KeyStatus } from '../types';
 import { validateKeyType } from './github-env-scraper';
+import { registerSecret, clearSecrets } from './secret-store';
 import { streamManager } from '../scanner/stream-manager';
 
 /**
@@ -108,8 +109,11 @@ const QUERY_DELAY_MS = 2000;
 
 const ENV_LINE_RE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$/;
 const URL_CRED_RE = /\/\/([^/@\s:]+):([^/@\s]+)@/;
+// Capturing alternation — the group is read back via tokenMatch[1] in
+// extractSecretParts. A non-capturing (?:…) group here silently produced
+// undefined captures and every embedded token was dropped.
 const TOKEN_VALUE_RE =
-  /(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|[0-9]{6,}:[A-Za-z0-9_-]{30,}|L[1-9A-HJ-NP-Za-km-z]{50,}|5[HJ-NP-Za-km]{50,})/;
+  /(sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|[0-9]{6,}:[A-Za-z0-9_-]{30,}|L[1-9A-HJ-NP-Za-km-z]{50,}|5[HJ-NP-Za-km]{50,})/;
 
 const TYPE_CATEGORY: Record<string, KeyCategory> = {
   'ai-api-key': 'api_key',
@@ -249,6 +253,16 @@ async function runSearchPass(
               if (line.length > 10 && line.length < 500) {
                 const finding = buildFinding(item.repository.full_name, item.path, item.html_url, i + 1, line);
 
+                // Keep the full secret server-side for on-demand validation
+                // (keyed by finding id) BEFORE it is stripped for the client.
+                if (finding.id && finding.rawSecret) {
+                  registerSecret(finding.id, {
+                    secret: finding.rawSecret,
+                    vendor: finding.vendor ?? '',
+                    type: finding.type,
+                  });
+                }
+
                 // Validate the real secret before it is masked (only a few per pass).
                 if (maxValidations > 0 && validationsUsed < maxValidations && finding.rawSecret) {
                   validationsUsed++;
@@ -272,6 +286,7 @@ async function runSearchPass(
         } catch {
           // Can't fetch content — emit a lightweight finding from the query itself.
           const fallback: GitHubFinding = {
+            id: findingIdFor(item.repository.full_name, item.path, 1, 'unknown', undefined, undefined),
             repo: item.repository.full_name,
             file: item.path,
             url: item.html_url,
@@ -334,6 +349,7 @@ function buildFinding(
   const type = classifyFinding(line);
   const parts = extractSecretParts(line, type);
   const finding: GitHubFinding & { rawSecret?: string } = {
+    id: findingIdFor(repo, file, lineNo, type, parts.keyName, parts.maskedValue),
     repo,
     file,
     url,
@@ -379,6 +395,22 @@ function extractSecretParts(line: string, type: string): { keyName?: string; val
   }
 
   return { maskedValue: undefined };
+}
+
+/**
+ * Stable server-side handle for a finding. The client references a key by this
+ * id when asking for on-demand validation; the full value is resolved
+ * server-side from the secret store.
+ */
+function findingIdFor(
+  repo: string,
+  file: string,
+  line: number,
+  type: string,
+  keyName?: string,
+  maskedValue?: string,
+): string {
+  return `${repo}#${file}#${line}#${type}#${keyName ?? ''}#${maskedValue ?? ''}`;
 }
 
 export function maskValue(value: string): string {
@@ -532,6 +564,7 @@ class LiveScanManager {
   clearFindings(): void {
     this.lastFindings = [];
     this.categoriesSeen.clear();
+    clearSecrets();
     this.stats.keys_found = 0;
     this.stats.active = 0;
     this.stats.revoked = 0;

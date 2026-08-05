@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -16,7 +17,29 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { RiskBadge } from "@/components/shared/risk-badge";
-import type { GitHubFinding, KeyCategory, KeyStatus } from "@/lib/types";
+import type { GitHubFinding, KeyCategory, KeyStatus, ValidationResult } from "@/lib/types";
+import { formatDate, cn } from "@/lib/utils";
+import {
+  Bitcoin,
+  CheckCircle2,
+  ChevronRight,
+  Database,
+  ExternalLink,
+  FileKey,
+  FileSearch,
+  GitBranch,
+  Info,
+  KeyRound,
+  Loader2,
+  Lock,
+  ScanSearch,
+  ShieldAlert,
+  ShieldCheck,
+  Ticket,
+  User,
+  Webhook,
+  XCircle,
+} from "lucide-react";
 
 /** Human-readable label for a finding type (kept client-safe). */
 const TYPE_LABELS: Record<string, string> = {
@@ -44,25 +67,6 @@ const TYPE_LABELS: Record<string, string> = {
 function findingLabel(type: string): string {
   return TYPE_LABELS[type] ?? type;
 }
-import { formatDate } from "@/lib/utils";
-import { cn } from "@/lib/utils";
-import {
-  Bitcoin,
-  CheckCircle2,
-  Database,
-  ExternalLink,
-  FileKey,
-  FileSearch,
-  GitBranch,
-  Info,
-  KeyRound,
-  Lock,
-  ShieldAlert,
-  Ticket,
-  User,
-  Webhook,
-  XCircle,
-} from "lucide-react";
 
 export const CATEGORY_OPTIONS: { value: KeyCategory | "all"; label: string }[] = [
   { value: "all", label: "All Categories" },
@@ -88,6 +92,7 @@ export const STATUS_OPTIONS: { value: KeyStatus | "all"; label: string }[] = [
   { value: "all", label: "All Statuses" },
   { value: "active", label: "Active" },
   { value: "revoked", label: "Revoked" },
+  { value: "invalid", label: "Invalid" },
   { value: "unknown", label: "Unknown" },
 ];
 
@@ -105,19 +110,98 @@ const CATEGORY_ICONS: Record<KeyCategory, React.ComponentType<{ className?: stri
 const STATUS_STYLES: Record<KeyStatus, string> = {
   active: "bg-green-500/10 text-green-500",
   revoked: "bg-red-500/10 text-red-500",
+  invalid: "bg-muted text-muted-foreground",
   unknown: "bg-muted text-muted-foreground",
 };
+
+/* --------------------------------------------------------------------------
+ * Result sections — findings are grouped into collapsible, labeled sections.
+ * ------------------------------------------------------------------------ */
+
+type SectionId = "ai" | "database" | "generic" | "email" | "cloud";
+
+const SECTIONS: { id: SectionId; label: string; emoji: string }[] = [
+  { id: "ai", label: "AI API Keys", emoji: "🤖" },
+  { id: "database", label: "Database Credentials", emoji: "🗄️" },
+  { id: "generic", label: "Generic Secrets", emoji: "🔑" },
+  { id: "email", label: "Email & Messaging", emoji: "📧" },
+  { id: "cloud", label: "Cloud Keys", emoji: "☁️" },
+];
+
+const AI_VENDORS = [
+  "openai", "anthropic", "groq", "huggingface", "z.ai", "gemini",
+  "mistral", "cohere", "replicate", "deepseek", "google",
+];
+const DB_VENDORS = ["postgresql", "postgres", "mysql", "mongodb", "redis", "mariadb", "sqlite"];
+const CLOUD_VENDORS = ["aws", "gcp", "azure", "amazon"];
+const MESSAGING_VENDORS = ["smtp", "email", "telegram", "slack", "discord", "twilio", "sendgrid", "mailgun"];
+
+/** Assign a finding to one of the fixed result sections. */
+function sectionForFinding(f: GitHubFinding): SectionId {
+  const vendor = (f.vendor ?? "").toLowerCase();
+  const type = f.type;
+  const raw = `${f.maskedValue ?? ""} ${f.match ?? ""}`.toLowerCase();
+
+  if (
+    type === "ai-api-key" || type === "groq-key" || type === "zai-key" ||
+    AI_VENDORS.some((v) => vendor.includes(v))
+  ) {
+    return "ai";
+  }
+  if (
+    type === "database-url" || type === "mongo-uri" ||
+    DB_VENDORS.some((v) => vendor.includes(v)) ||
+    raw.includes("postgres://") || raw.includes("mysql://") || raw.includes("mongodb")
+  ) {
+    return "database";
+  }
+  if (
+    type === "aws-key" ||
+    CLOUD_VENDORS.some((v) => vendor.includes(v)) ||
+    raw.includes("akia")
+  ) {
+    return "cloud";
+  }
+  if (
+    type === "smtp-credential" || type === "email-credential" ||
+    type === "telegram-token" || type === "webhook-url" ||
+    MESSAGING_VENDORS.some((v) => vendor.includes(v))
+  ) {
+    return "email";
+  }
+  // Fallback: JWT secrets, private keys, login credentials, crypto, Stripe, …
+  return "generic";
+}
 
 interface GithubScanResultsProps {
   findings: GitHubFinding[];
   className?: string;
+  /** Finding ids currently being validated (spinner on those cards). */
+  validatingIds?: string[];
+  /** Latest validation verdict per finding id. */
+  validationResults?: Record<string, ValidationResult>;
+  /** Validate a single finding (server-side lookup by finding id). */
+  onValidate?: (finding: GitHubFinding) => void;
+  /** Validate every key that has not been checked yet, sequentially. */
+  onValidateAll?: () => void;
+  /** Bulk validation progress, shown next to the Validate All button. */
+  validationProgress?: { done: number; total: number } | null;
 }
 
-export function GithubScanResults({ findings, className }: GithubScanResultsProps) {
+export function GithubScanResults({
+  findings,
+  className,
+  validatingIds = [],
+  validationResults = {},
+  onValidate,
+  onValidateAll,
+  validationProgress = null,
+}: GithubScanResultsProps) {
   const [search, setSearch] = React.useState("");
   const [severity, setSeverity] = React.useState("all");
   const [status, setStatus] = React.useState<KeyStatus | "all">("all");
   const [category, setCategory] = React.useState<KeyCategory | "all">("all");
+  const [collapsed, setCollapsed] = React.useState<Partial<Record<SectionId, boolean>>>({});
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -138,6 +222,22 @@ export function GithubScanResults({ findings, className }: GithubScanResultsProp
       );
     });
   }, [findings, search, severity, status, category]);
+
+  const grouped = React.useMemo(() => {
+    const map = new Map<SectionId, GitHubFinding[]>();
+    for (const f of filtered) {
+      const s = sectionForFinding(f);
+      const list = map.get(s) ?? [];
+      list.push(f);
+      map.set(s, list);
+    }
+    return map;
+  }, [filtered]);
+
+  const validatingSet = React.useMemo(() => new Set(validatingIds), [validatingIds]);
+
+  const toggleSection = (id: SectionId) =>
+    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
 
   if (findings.length === 0) {
     return (
@@ -204,114 +304,229 @@ export function GithubScanResults({ findings, className }: GithubScanResultsProp
         </div>
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        {filtered.length} of {findings.length} findings
-      </p>
+      {/* Count + bulk validation */}
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          {filtered.length} of {findings.length} findings
+        </p>
+        <div className="flex items-center gap-2">
+          {validationProgress && (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              Validating {validationProgress.done}/{validationProgress.total}…
+            </span>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-1.5"
+            onClick={onValidateAll}
+            disabled={!onValidateAll || findings.length === 0 || validationProgress !== null}
+          >
+            {validationProgress ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5" />
+            )}
+            {validationProgress ? "Validating…" : "Validate All"}
+          </Button>
+        </div>
+      </div>
 
-      {/* Result cards */}
-      <div className="space-y-3">
-        {filtered.map((f, i) => {
-          const Icon = CATEGORY_ICONS[f.category ?? "secret_key"] ?? KeyRound;
-          const label = findingLabel(f.type);
-          const statusValue = f.status ?? "unknown";
+      {/* Grouped result cards */}
+      <div className="space-y-4">
+        {SECTIONS.map((section) => {
+          const items = grouped.get(section.id) ?? [];
+          if (items.length === 0) return null;
+          const isCollapsed = Boolean(collapsed[section.id]);
           return (
-            <div
-              key={`${f.repo}#${f.file}#${f.line}#${i}`}
-              className={cn(
-                "rounded-lg border bg-card p-4 transition-colors hover:border-muted-foreground/30",
-                f.risk === "critical" && "border-red-500/20 hover:border-red-500/40",
-              )}
-            >
-              {/* Row 1: icon + type + info + badges */}
-              <div className="flex items-center gap-2">
-                <Icon
+            <div key={section.id} className="rounded-lg border bg-card overflow-hidden">
+              <button
+                type="button"
+                onClick={() => toggleSection(section.id)}
+                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left hover:bg-muted/40 transition-colors"
+              >
+                <span className="text-base leading-none">{section.emoji}</span>
+                <span className="text-sm font-semibold">{section.label}</span>
+                <Badge variant="secondary" className="font-mono text-[11px]">
+                  {items.length}
+                </Badge>
+                <ChevronRight
                   className={cn(
-                    "w-4 h-4 shrink-0",
-                    f.risk === "critical" ? "text-red-500" : f.risk === "high" ? "text-orange-500" : "text-muted-foreground",
+                    "w-4 h-4 text-muted-foreground ml-auto transition-transform",
+                    !isCollapsed && "rotate-90",
                   )}
                 />
-                <span className="text-sm font-semibold">{label}</span>
-                <TooltipProvider delay={100}>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span className="inline-flex">
-                          <Info className="w-3.5 h-3.5 text-muted-foreground/70 cursor-help" />
-                        </span>
-                      }
-                    />
-                    <TooltipContent>
-                      <div className="text-xs space-y-1 max-w-xs">
-                        <p>
-                          <span className="text-muted-foreground">Category:</span> {f.category ?? "—"}
-                        </p>
-                        <p>
-                          <span className="text-muted-foreground">Vendor:</span> {f.vendor ?? "—"}
-                        </p>
-                        <p>
-                          <span className="text-muted-foreground">Type:</span> {f.type}
-                        </p>
-                        <p>
-                          <span className="text-muted-foreground">AI validated:</span>{" "}
-                          {f.ai_validated ? "yes" : "no"}
-                        </p>
-                        {f.maskedValue && (
-                          <p>
-                            <span className="text-muted-foreground">Value:</span>{" "}
-                            <span className="font-mono">{f.maskedValue}</span>
+              </button>
+              {!isCollapsed && (
+                <div className="space-y-3 px-4 pb-4">
+                  {items.map((f, i) => {
+                    const Icon = CATEGORY_ICONS[f.category ?? "secret_key"] ?? KeyRound;
+                    const label = findingLabel(f.type);
+                    const validation = f.id ? validationResults[f.id] : undefined;
+                    const isValidating = Boolean(f.id && validatingSet.has(f.id));
+                    const statusValue: KeyStatus = validation
+                      ? validation.status === "unvalidatable"
+                        ? "unknown"
+                        : validation.status
+                      : (f.status ?? "unknown");
+                    return (
+                      <div
+                        key={`${f.repo}#${f.file}#${f.line}#${i}`}
+                        className={cn(
+                          "rounded-lg border bg-card p-4 transition-colors hover:border-muted-foreground/30",
+                          f.risk === "critical" && "border-red-500/20 hover:border-red-500/40",
+                        )}
+                      >
+                        {/* Row 1: icon + type + info + badges + validate */}
+                        <div className="flex items-center gap-2">
+                          <Icon
+                            className={cn(
+                              "w-4 h-4 shrink-0",
+                              f.risk === "critical"
+                                ? "text-red-500"
+                                : f.risk === "high"
+                                  ? "text-orange-500"
+                                  : "text-muted-foreground",
+                            )}
+                          />
+                          <span className="text-sm font-semibold">{label}</span>
+                          <TooltipProvider delay={100}>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <span className="inline-flex">
+                                    <Info className="w-3.5 h-3.5 text-muted-foreground/70 cursor-help" />
+                                  </span>
+                                }
+                              />
+                              <TooltipContent>
+                                <div className="text-xs space-y-1 max-w-xs">
+                                  <p>
+                                    <span className="text-muted-foreground">Category:</span> {f.category ?? "—"}
+                                  </p>
+                                  <p>
+                                    <span className="text-muted-foreground">Vendor:</span> {f.vendor ?? "—"}
+                                  </p>
+                                  <p>
+                                    <span className="text-muted-foreground">Type:</span> {f.type}
+                                  </p>
+                                  <p>
+                                    <span className="text-muted-foreground">AI validated:</span>{" "}
+                                    {f.ai_validated ? "yes" : "no"}
+                                  </p>
+                                  {f.maskedValue && (
+                                    <p>
+                                      <span className="text-muted-foreground">Value:</span>{" "}
+                                      <span className="font-mono">{f.maskedValue}</span>
+                                    </p>
+                                  )}
+                                </div>
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                          <div className="ml-auto flex items-center gap-2">
+                            <RiskBadge level={f.risk} />
+                            <Badge className={cn("font-mono text-[11px] gap-1", STATUS_STYLES[statusValue])}>
+                              {statusValue === "active" && <CheckCircle2 className="w-3 h-3" />}
+                              {statusValue === "revoked" && <XCircle className="w-3 h-3" />}
+                              {(statusValue === "unknown" || statusValue === "invalid") && (
+                                <ShieldAlert className="w-3 h-3" />
+                              )}
+                              {statusValue === "active"
+                                ? validation
+                                  ? "Active ✅"
+                                  : "Active"
+                                : statusValue === "revoked"
+                                  ? validation
+                                    ? "Revoked ❌"
+                                    : "Revoked"
+                                  : statusValue === "invalid"
+                                    ? "Invalid"
+                                    : "Unknown"}
+                            </Badge>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={() => onValidate?.(f)}
+                              disabled={isValidating || !f.id || !onValidate}
+                            >
+                              {isValidating ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <ScanSearch className="w-3.5 h-3.5" />
+                              )}
+                              {isValidating ? "Checking…" : "Validate"}
+                            </Button>
+                          </div>
+                        </div>
+
+                        {/* Validation verdict */}
+                        {validation && (
+                          <p
+                            className={cn(
+                              "mt-2 text-[11px] flex items-center gap-1.5",
+                              validation.status === "active"
+                                ? "text-green-500"
+                                : validation.status === "revoked"
+                                  ? "text-red-400"
+                                  : "text-muted-foreground",
+                            )}
+                          >
+                            <span>
+                              {validation.status === "active" ? "✅" : validation.status === "revoked" ? "❌" : "ℹ️"}
+                            </span>
+                            {validation.message}
                           </p>
                         )}
+
+                        {/* Row 2: key name */}
+                        <p className="mt-2 font-mono text-sm font-semibold truncate">{f.keyName ?? label}</p>
+
+                        {/* Row 3: masked value */}
+                        {f.maskedValue ? (
+                          <p className="mt-1 font-mono text-sm text-foreground/80 truncate">{f.maskedValue}</p>
+                        ) : (
+                          <p className="mt-1 font-mono text-xs text-muted-foreground truncate">{f.match}</p>
+                        )}
+
+                        {/* Row 4: repo — file */}
+                        <div className="mt-3 flex items-center gap-1.5 min-w-0">
+                          <GitBranch className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                          <a
+                            href={f.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-xs text-primary hover:underline truncate"
+                          >
+                            {f.repo}
+                          </a>
+                          <span className="text-muted-foreground shrink-0">—</span>
+                          <span className="font-mono text-xs text-muted-foreground truncate">{f.file}</span>
+                          <ExternalLink className="w-3 h-3 text-muted-foreground shrink-0" />
+                        </div>
+
+                        {/* Row 5: timestamp + source */}
+                        <div className="mt-2 flex items-center justify-between">
+                          <span className="text-xs text-muted-foreground">{formatDate(f.created_at)}</span>
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            {f.source === "github" ? "GitHub" : f.source ?? "GitHub"}
+                          </Badge>
+                        </div>
                       </div>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-                <div className="ml-auto flex items-center gap-2">
-                  <RiskBadge level={f.risk} />
-                  <Badge className={cn("font-mono text-[11px] gap-1", STATUS_STYLES[statusValue])}>
-                    {statusValue === "active" && <CheckCircle2 className="w-3 h-3" />}
-                    {statusValue === "revoked" && <XCircle className="w-3 h-3" />}
-                    {statusValue === "unknown" && <ShieldAlert className="w-3 h-3" />}
-                    {statusValue === "active" ? "Active" : statusValue === "revoked" ? "Revoked" : "Unknown"}
-                  </Badge>
+                    );
+                  })}
                 </div>
-              </div>
-
-              {/* Row 2: key name */}
-              <p className="mt-2 font-mono text-sm font-semibold truncate">{f.keyName ?? label}</p>
-
-              {/* Row 3: masked value */}
-              {f.maskedValue ? (
-                <p className="mt-1 font-mono text-sm text-foreground/80 truncate">{f.maskedValue}</p>
-              ) : (
-                <p className="mt-1 font-mono text-xs text-muted-foreground truncate">{f.match}</p>
               )}
-
-              {/* Row 4: repo — file */}
-              <div className="mt-3 flex items-center gap-1.5 min-w-0">
-                <GitBranch className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                <a
-                  href={f.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-mono text-xs text-primary hover:underline truncate"
-                >
-                  {f.repo}
-                </a>
-                <span className="text-muted-foreground shrink-0">—</span>
-                <span className="font-mono text-xs text-muted-foreground truncate">{f.file}</span>
-                <ExternalLink className="w-3 h-3 text-muted-foreground shrink-0" />
-              </div>
-
-              {/* Row 5: timestamp + source */}
-              <div className="mt-2 flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">{formatDate(f.created_at)}</span>
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {f.source === "github" ? "GitHub" : f.source ?? "GitHub"}
-                </Badge>
-              </div>
             </div>
           );
         })}
+
+        {filtered.length === 0 && (
+          <p className="py-6 text-center text-xs text-muted-foreground">
+            No findings match the current filters.
+          </p>
+        )}
       </div>
     </div>
   );
