@@ -202,6 +202,15 @@ export function GithubScanResults({
   const [status, setStatus] = React.useState<KeyStatus | "all">("all");
   const [category, setCategory] = React.useState<KeyCategory | "all">("all");
   const [collapsed, setCollapsed] = React.useState<Partial<Record<SectionId, boolean>>>({});
+  const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
+  const toggleExpanded = (f: GitHubFinding) => {
+    const key = `${f.repo}#${f.file}#${f.line}`;
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -475,8 +484,8 @@ export function GithubScanResults({
                               variant="ghost"
                               size="sm"
                               className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                              onClick={() => window.open(f.url, '_blank')}
-                              title="View on GitHub"
+                              onClick={() => toggleExpanded(f)}
+                              title="View details"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                               View
@@ -501,6 +510,56 @@ export function GithubScanResults({
                             </span>
                             {validation.message}
                           </p>
+                        )}
+
+                        {/* Inline detail panel (View toggle) */}
+                        {expanded.has(`${f.repo}#${f.file}#${f.line}`) && (
+                          <div className="mt-3 p-3 rounded-md bg-muted/50 border text-xs space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <span className="text-muted-foreground">Repository:</span>{" "}
+                                <span className="font-medium">{f.repo}</span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground">File:</span>{" "}
+                                <span className="font-medium">{f.file}</span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground">Line:</span>{" "}
+                                <span className="font-medium">{f.line}</span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground">Category:</span>{" "}
+                                <span className="font-medium">{f.category ?? "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground">Vendor:</span>{" "}
+                                <span className="font-medium">{f.vendor ?? "—"}</span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground">Risk:</span>{" "}
+                                <span className="font-medium capitalize">{f.risk}</span>
+                              </div>
+                              {f.ai_validated !== undefined && (
+                                <div>
+                                  <span className="text-muted-foreground">AI validated:</span>{" "}
+                                  <span className="font-medium">{f.ai_validated ? "Yes" : "No"}</span>
+                                </div>
+                              )}
+                              <div>
+                                <span className="text-muted-foreground">Status:</span>{" "}
+                                <span className="font-medium capitalize">{f.status ?? "unknown"}</span>
+                              </div>
+                            </div>
+                            <div>
+                              <span className="text-muted-foreground">Full match:</span>
+                              <pre className="mt-1 p-2 rounded bg-background font-mono text-[11px] whitespace-pre-wrap break-all">{f.match}</pre>
+                            </div>
+                            <div>
+                              <span className="text-muted-foreground">URL:</span>{" "}
+                              <a href={f.url} target="_blank" className="text-primary hover:underline break-all">{f.url}</a>
+                            </div>
+                          </div>
                         )}
 
                         {/* Row 2: key name */}

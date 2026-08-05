@@ -60,11 +60,6 @@ const BUILT_IN_QUERIES: Record<string, string[]> = {
     '"BTC_PRIVATE_KEY"',
     '"bitcoin" "private key" "5K"',
   ],
-  'telegram': [
-    '"TELEGRAM_BOT_TOKEN"',
-    '"TELEGRAM_TOKEN"',
-    '"telegram" "bot" "AA"',
-  ],
   'email': [
     '"EMAIL_PASSWORD"',
     '"EMAIL_PASS"',
