@@ -1,7 +1,20 @@
 import { EventEmitter } from 'events';
 
+type StreamEvent = { type: 'line' | 'progress' | 'complete' | 'error'; data: unknown };
+
+const MAX_BUFFERED_EVENTS = 5000;
+
+/**
+ * StreamManager — singleton EventEmitter that fans scan events out to SSE streams.
+ *
+ * Events are buffered per scanId so a client that connects *after* events were
+ * emitted (e.g. a scan that failed instantly, before the browser attached its
+ * EventSource) still receives the full event history on connect. Buffers are
+ * dropped on complete/error to avoid unbounded growth.
+ */
 class StreamManager extends EventEmitter {
   private static instance: StreamManager;
+  private buffers = new Map<string, StreamEvent[]>();
 
   static getInstance(): StreamManager {
     if (!StreamManager.instance) {
@@ -10,19 +23,34 @@ class StreamManager extends EventEmitter {
     return StreamManager.instance;
   }
 
+  private buffer(scanId: string, event: StreamEvent) {
+    const list = this.buffers.get(scanId) ?? [];
+    list.push(event);
+    if (list.length > MAX_BUFFERED_EVENTS) list.shift();
+    this.buffers.set(scanId, list);
+  }
+
+  private clearBuffer(scanId: string) {
+    this.buffers.delete(scanId);
+  }
+
   emitLine(scanId: string, line: string) {
+    this.buffer(scanId, { type: 'line', data: line });
     this.emit(`scan:${scanId}:line`, line);
   }
 
   completeScan(scanId: string, summary: any) {
+    this.buffer(scanId, { type: 'complete', data: summary });
     this.emit(`scan:${scanId}:complete`, summary);
   }
 
   emitError(scanId: string, error: string) {
+    this.buffer(scanId, { type: 'error', data: error });
     this.emit(`scan:${scanId}:error`, error);
   }
 
   emitProgress(scanId: string, data: { percent: number; phase: string }) {
+    this.buffer(scanId, { type: 'progress', data });
     this.emit(`scan:${scanId}:progress`, data);
   }
 
@@ -34,6 +62,16 @@ class StreamManager extends EventEmitter {
         // immediately (EventSource ignores SSE comment lines).
         controller.enqueue(': connected\n\n');
 
+        // Replay buffered events emitted before this client connected.
+        const buffered = manager.buffers.get(scanId) ?? [];
+        for (const event of buffered) {
+          controller.enqueue(`data: ${JSON.stringify(event)}\n\n`);
+          if (event.type === 'complete' || event.type === 'error') {
+            controller.close();
+            return;
+          }
+        }
+
         const onLine = (line: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'line', data: line })}\n\n`);
         };
@@ -43,10 +81,12 @@ class StreamManager extends EventEmitter {
         const onComplete = (summary: any) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'complete', data: summary })}\n\n`);
           controller.close();
+          manager.clearBuffer(scanId);
         };
         const onError = (error: string) => {
           controller.enqueue(`data: ${JSON.stringify({ type: 'error', data: error })}\n\n`);
           controller.close();
+          manager.clearBuffer(scanId);
         };
 
         manager.on(`scan:${scanId}:line`, onLine);
